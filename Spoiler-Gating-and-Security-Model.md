@@ -1,0 +1,78 @@
+<details>
+<summary>Relevant source files</summary>
+
+The following files were used as context for generating this wiki page:
+
+- [apps/web/src/screens/DataScreen.tsx](https://github.com/reeper316099/Worldloom/blob/main/apps/web/src/screens/DataScreen.tsx)
+- [apps/web/src/screens/PageScreen.tsx](https://github.com/reeper316099/Worldloom/blob/main/apps/web/src/screens/PageScreen.tsx)
+- [apps/web/src/screens/SettingsScreen.tsx](https://github.com/reeper316099/Worldloom/blob/main/apps/web/src/screens/SettingsScreen.tsx)
+- [docs/SECURITY.md](https://github.com/reeper316099/Worldloom/blob/main/docs/SECURITY.md)
+- [docs/SPOILERS.md](https://github.com/reeper316099/Worldloom/blob/main/docs/SPOILERS.md)
+
+</details>
+
+
+
+## Purpose and Scope
+This page provides a high-level overview of the server-side spoiler/visibility architecture and the local security posture of Worldloom. Worldloom is built around a strict "spoilers as a privacy boundary" model [docs/SECURITY.md:9-9] where content gating and filtering are enforced directly by the server API rather than relying on client-side CSS or UI hiding [docs/SPOILERS.md:10-10]. 
+
+For comprehensive technical details, consult the following child pages:
+- **[Visibility, Progress and Reveals](Visibility-Progress-and-Reveals)** — Deep dive into visibility rule evaluation, viewer contexts (`author`, `reader`, `player`), progress tracking per source, arcs, checkpoints, implied floors, and reveal overrides [docs/SPOILERS.md:1-8].
+- **[Leak Testing and Enforcement](Leak-Testing-and-Enforcement)** — Details on route-walking test suites (`leaks.test.ts`), response filtering guarantees, and automated regression protection against data leaks [docs/SPOILERS.md:9-18].
+- **[World Encryption and At-Rest Security](World-Encryption-and-At-Rest-Security)** — Technical coverage of `crypto-world.ts`, jsonstore codecs, passphrase lifecycle, key derivation, Content Security Policy (CSP) headers, and bearer-token authentication [docs/SECURITY.md:3-13].
+
+---
+
+## 3.1 Visibility, Progress and Reveals
+
+Worldloom manages narrative progression and spoiler boundaries through a centralized evaluation engine [docs/SPOILERS.md:1-8]. Viewers operate under distinct modes:
+- **Author Mode**: Bypasses all restrictions, exposing metadata, history, and unredacted text [docs/SPOILERS.md:7-7, 10-10].
+- **Reader Mode**: Applies progress metrics, revealing content incrementally based on active sources, arcs, and checkpoints [docs/SPOILERS.md:4-8].
+- **Player View**: Extends reader mode by filtering out `dmOnly` pages and Dungeon Master (`:::dm`) blocks [docs/SPOILERS.md:7-7].
+
+Content items and pages are guarded by explicit `Reveal` structures (source range or arc triggers) [docs/SPOILERS.md:5-5]. When a user requests a page view, the server evaluates these gates against the user's recorded progress, stripping out unauthorized prose, masking titles if `hideTitles` is enabled [docs/SettingsScreen.tsx:52-55], and returning placeholder structures for gated content [docs/SPOILERS.md:10-10].
+
+```mermaid
+graph TD
+  ClientReq["Client API Request (/pages/:slug)"] --> API["Fastify Router"]
+  API --> VisibilityEngine["visibility.ts (Evaluate Viewer Progress)"]
+  VisibilityEngine -->|Author Mode| Unfiltered["Unfiltered PageView (PageScreen.tsx)"]
+  VisibilityEngine -->|Reader/Player Mode| Gated["Gated/Redacted Response"]
+  Gated --> CheckHideTitles["Settings: hideTitles Check (SettingsScreen.tsx)"]
+  CheckHideTitles --> FinalResponse["Sanitized Payload Delivered"]
+
+  sub5["Sources: apps/web/src/screens/PageScreen.tsx:11-30, apps/web/src/screens/SettingsScreen.tsx:52-55, docs/SPOILERS.md:1-8"]
+```
+
+For details on progress computation, implied floors, and per-source overrides, see [Visibility, Progress and Reveals](Visibility-Progress-and-Reveals).
+
+---
+
+## 3.2 Leak Testing and Enforcement
+
+To ensure that confidential or gated lore never escapes to unauthorized viewers, Worldloom employs rigorous automated enforcement and testing strategies [docs/SPOILERS.md:9-18]. The server-side API strictly removes withheld content from JSON payloads rather than hiding them via front-end stylesheets [docs/SPOILERS.md:10-10]. 
+
+Automated test suites instantiate demo worlds with minimal progress and active title-hiding settings, walking every registered `GET` route across all pages, search endpoints, and visual metadata maps to verify that no secret strings leak [docs/SPOILERS.md:14-16]. Any addition of a new unclassified route or regression in filtering causes automated build failures [docs/SPOILERS.md:15-15].
+
+```mermaid
+graph TD
+  RouteWalk["leaks.test.ts (Route-Walking Suite)"] --> InvokeGET["Request All GET Endpoints"]
+  InvokeGET --> CheckPayload["Inspect JSON/HTML Response"]
+  CheckPayload --> ContainsGated{"Contains Gated Strings?"}
+  ContainsGated -->|Yes| FailBuild["Fail Test Suite / Build"]
+  ContainsGated -->|No| Pass["Route Security Verified"]
+
+  sub6["Sources: docs/SPOILERS.md:9-18, docs/SECURITY.md:5-9"]
+```
+
+For details on automated test coverage and route classification tables, see [Leak Testing and Enforcement](Leak-Testing-and-Enforcement).
+
+---
+
+## 3.3 World Encryption and At-Rest Security
+
+At the desktop and local infrastructure layer, Worldloom implements a defense-in-depth posture [docs/SECURITY.md:3-13]. The Fastify backend binds exclusively to local loopback addresses (`127.0.0.1`) on ephemeral ports [docs/SECURITY.md:5-5]. Communication between the Electron shell and the local server is secured via a per-launch random bearer token, with process isolation enabled (`contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`) [docs/SECURITY.md:4-5].
+
+For sensitive lore, users can opt-in to encryption-at-rest per world [docs/SECURITY.md:13-13]. Worldloom uses `crypto-world.ts` alongside the `jsonstore` codec architecture to transparently wrap data keys using scrypt-derived keys and AES-256-GCM encryption [docs/SECURITY.md:13-13, DataScreen.tsx:57-57].
+
+For details on passphrase handling, key derivation, and storage codecs, see [World Encryption and At-Rest Security](World-Encryption-and-At-Rest-Security).
