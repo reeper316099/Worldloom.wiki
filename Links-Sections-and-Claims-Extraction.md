@@ -1,114 +1,110 @@
+# Links, Sections and Claims Extraction
+
 <details>
 <summary>Relevant source files</summary>
 
 The following files were used as context for generating this wiki page:
 
-- [packages/jsonstore/src/watcher.ts](https://github.com/reeper316099/Worldloom/blob/main/packages/jsonstore/src/watcher.ts)
-- [packages/jsonstore/test/jsonstore.test.ts](https://github.com/reeper316099/Worldloom/blob/main/packages/jsonstore/test/jsonstore.test.ts)
-- [packages/server/src/transfer.ts](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/transfer.ts)
-- [packages/server/test/transfer.test.ts](https://github.com/reeper316099/Worldloom/blob/main/packages/server/test/transfer.test.ts)
-- [packages/wikisyntax/src/links.ts](https://github.com/reeper316099/Worldloom/blob/main/packages/wikisyntax/src/links.ts)
-- [packages/wikisyntax/test/wikisyntax.test.ts](https://github.com/reeper316099/Worldloom/blob/main/packages/wikisyntax/test/wikisyntax.test.ts)
+- [go/internal/wikisyntax/links.go](https://github.com/reeper316099/Worldloom/blob/main/go/internal/wikisyntax/links.go)
+- [go/internal/wikisyntax/parity_test.go](https://github.com/reeper316099/Worldloom/blob/main/go/internal/wikisyntax/parity_test.go)
+- [go/internal/wikisyntax/wikisyntax_test.go](https://github.com/reeper316099/Worldloom/blob/main/go/internal/wikisyntax/wikisyntax_test.go)
 
 </details>
 
 
 
 ## Purpose and Scope
-This page details the implementation of the wiki syntax engine's link management, section parsing, and claim extraction utilities located in `packages/wikisyntax/src/links.ts`. These core primitives are responsible for identifying, parsing, rewriting, and extracting structural components (such as wikilinks, markdown sections, and annotation claims) from narrative text while protecting code blocks from false matches. They are heavily utilized across page renames, export flattening, dependency tracking, and health reports.
+This page details the implementation of the wiki syntax engine's link management, section parsing, and link extraction/rewriting utilities located in [go/internal/wikisyntax/links.go](https://github.com/reeper316099/Worldloom/blob/main/go/internal/wikisyntax/links.go). These core primitives are responsible for identifying, parsing, rewriting, and extracting structural components (such as wikilinks and markdown sections) from narrative text while protecting code blocks from false matches. They are heavily utilized across page renames, export flattening, dependency tracking, and health reports, with rigorous parity tests against the TypeScript renderer ([go/internal/wikisyntax/parity_test.go](https://github.com/reeper316099/Worldloom/blob/main/go/internal/wikisyntax/parity_test.go)).
 
 ---
 
 ## 1. The `WikiLink` Model & Parsing Pipeline
 
-The extraction engine normalizes all variations of Worldloom internal links into a standard `WikiLink` interface [packages/wikisyntax/src/links.ts:1-12]. 
+The extraction engine normalizes all variations of Worldloom internal links into a standard `WikiLink` struct [go/internal/wikisyntax/links.go:12-21](https://github.com/reeper316099/Worldloom/blob/main/go/internal/wikisyntax/links.go#L12-L21). 
 
-```typescript
-export interface WikiLink {
-  raw: string;
-  name: string;
-  type?: string;
-  section?: string;
-  label?: string;
-  start: number;
-  end: number;
+```go
+type WikiLink struct {
+	Raw     string `json:"raw"`
+	Name    string `json:"name"`
+	Type    string `json:"type,omitempty"`
+	Section string `json:"section,omitempty"`
+	Label   string `json:"label,omitempty"`
+	HasLbl  bool   `json:"-"`
+	Start   int    `json:"start"`
+	End     int    `json:"end"`
 }
 ```
 
-To prevent false positives inside code examples or technical documentation, the pipeline first masks all code blocks and inline code using `maskCode()` [packages/wikisyntax/src/links.ts:18-21]. This replaces characters inside code fences (`FENCE`) and backticks (`INLINE`) with whitespace characters of identical length, preserving character offsets [packages/wikisyntax/src/links.ts:14-16].
+To prevent false positives inside code examples or technical documentation, the pipeline first masks all fenced code blocks and inline code spans using `MaskCode()` [go/internal/wikisyntax/links.go:68-138](https://github.com/reeper316099/Worldloom/blob/main/go/internal/wikisyntax/links.go#L68-L138). This replaces characters inside code fences (` ``` ` or ` ~~~ `) and backtick code spans with whitespace characters of identical length, preserving byte offsets [go/internal/wikisyntax/links.go:68-138](https://github.com/reeper316099/Worldloom/blob/main/go/internal/wikisyntax/links.go#L68-L138).
 
 ```mermaid
 graph TD
-    sub52[""NaturalLanguageSource""] --> mask[""packages/wikisyntax/src/links.ts:maskCode()""]
-    mask --> regex[""packages/wikisyntax/src/links.ts:WIKILINK_RE""]
-    regex --> inner[""packages/wikisyntax/src/links.ts:parseLinkInner()""]
-    inner --> struct[""packages/wikisyntax/src/links.ts:WikiLink""]
+    NaturalLanguageSource["NaturalLanguageSource"] --> MaskCode["go/internal/wikisyntax/links.go:MaskCode()"]
+    MaskCode --> ExtractLinks["go/internal/wikisyntax/links.go:ExtractLinks()"]
+    ExtractLinks --> ParseLinkInner["go/internal/wikisyntax/links.go:ParseLinkInner()"]
+    ParseLinkInner --> WikiLink["go/internal/wikisyntax/links.go:WikiLink"]
 ```
-*Sources: `packages/wikisyntax/src/links.ts:1-62`*
+*Sources: [go/internal/wikisyntax/links.go:12-138](https://github.com/reeper316099/Worldloom/blob/main/go/internal/wikisyntax/links.go#L12-L138)*
 
-The inner content of a link (`[[target|label]]`) is parsed by `parseLinkInner`, which handles:
-* Pipe separation for custom display labels [packages/wikisyntax/src/links.ts:24-26].
-* Hash separation for section anchors (`[[Page#Section]]`) [packages/wikisyntax/src/links.ts:29-33].
-* Type disambiguation prefixes (`[[type:Character/Name]]`) [packages/wikisyntax/src/links.ts:34-39].
+The inner content of a link (`[[target|label]]`) is parsed by `ParseLinkInner`, which handles:
+* Pipe separation for custom display labels [go/internal/wikisyntax/links.go:27-31](https://github.com/reeper316099/Worldloom/blob/main/go/internal/wikisyntax/links.go#L27-L31).
+* Hash separation for section anchors (`[[Page#Section]]`) [go/internal/wikisyntax/links.go:33-36](https://github.com/reeper316099/Worldloom/blob/main/go/internal/wikisyntax/links.go#L33-L36).
+* Type disambiguation prefixes (`[[type:Character/Name]]`) [go/internal/wikisyntax/links.go:37-42](https://github.com/reeper316099/Worldloom/blob/main/go/internal/wikisyntax/links.go#L37-L42).
 
 ---
 
 ## 2. Link Extraction and Rewriting
 
 ### Extraction
-`extractLinks` scans the code-masked source text using a global regular expression `WIKILINK_RE` [packages/wikisyntax/src/links.ts:49-62]. For every match, it computes the absolute start and end offsets relative to the *original* unmasked source string, ensuring that subsequent link rewriting operations can perform precise string splicing.
+`ExtractLinks` scans the code-masked source text for `[ and ]` delimiters [go/internal/wikisyntax/links.go:167-192](https://github.com/reeper316099/Worldloom/blob/main/go/internal/wikisyntax/links.go#L167-L192). For every valid match, it computes the absolute start and end byte offsets relative to the *original* unmasked source string, ensuring that subsequent link rewriting operations can perform precise string splicing.
 
 ### Rewriting
-`rewriteLinks` allows callers to supply a mapper function `fn(l: WikiLink)` that returns partial replacement fields [packages/wikisyntax/src/links.ts:68-86]. If a link requires modification, the function reconstructs the document by stitching together unchanged segments with formatted replacements, returning the updated source string and a mutation counter (`changed`).
+`RewriteLinks` allows callers to supply a mapper function `fn(l: WikiLink) *LinkChange` that returns partial replacement fields [go/internal/wikisyntax/links.go:194-235](https://github.com/reeper316099/Worldloom/blob/main/go/internal/wikisyntax/links.go#L194-L235). If a link requires modification, the function reconstructs the document by stitching together unchanged segments with formatted replacements via `FormatLink`, returning the updated source string and a mutation counter (`changed`).
 
 ```mermaid
 graph TD
-    orig[""SourceDocument""] --> ext[""packages/wikisyntax/src/links.ts:extractLinks()""]
-    ext --> mapper[""CallbackFn: fn(l: WikiLink)""]
-    mapper --> fmt[""packages/wikisyntax/src/links.ts:formatLink()""]
-    fmt --> splice[""ReconstructedSourceString""]
+    SourceDocument["SourceDocument"] --> ExtractLinks["go/internal/wikisyntax/links.go:ExtractLinks()"]
+    ExtractLinks --> CallbackFn["LinkChange: fn(l: WikiLink)"]
+    CallbackFn --> FormatLink["go/internal/wikisyntax/links.go:FormatLink()"]
+    FormatLink --> ReconstructedSourceString["ReconstructedSourceString"]
 ```
-*Sources: `packages/wikisyntax/src/links.ts:52-86`*
+*Sources: [go/internal/wikisyntax/links.go:167-235](https://github.com/reeper316099/Worldloom/blob/main/go/internal/wikisyntax/links.go#L167-L235)*
 
 ---
 
 ## 3. Section and Claim Extraction
 
 ### Section Extraction
-`extractSection` isolates the markdown content underneath a specific heading title [packages/wikisyntax/src/links.ts:88-99]. 
-1. It masks code blocks and matches all markdown headers using a multiline regular expression [packages/wikisyntax/src/links.ts:90-91].
-2. It locates the target heading (case-insensitive) [packages/wikisyntax/src/links.ts:92-93].
-3. It identifies the next heading of equal or higher level (smaller or equal number of `#` characters) to determine the boundary [packages/wikisyntax/src/links.ts:95-97].
-4. It returns the trimmed markdown text falling between the start and end boundaries [packages/wikisyntax/src/links.ts:98].
+`ExtractSection` isolates the markdown content underneath a specific heading title [go/internal/wikisyntax/links.go:237-255](https://github.com/reeper316099/Worldloom/blob/main/go/internal/wikisyntax/links.go#L237-L255). 
+1. It masks code blocks and matches all markdown headers using a multiline regular expression `headingRe` [go/internal/wikisyntax/links.go:237-242](https://github.com/reeper316099/Worldloom/blob/main/go/internal/wikisyntax/links.go#L237-L242).
+2. It locates the target heading (case-insensitive, trimmed) [go/internal/wikisyntax/links.go:243-247](https://github.com/reeper316099/Worldloom/blob/main/go/internal/wikisyntax/links.go#L243-L247).
+3. It identifies the next heading of equal or higher level (smaller or equal number of `#` characters) to determine the boundary [go/internal/wikisyntax/links.go:248-254](https://github.com/reeper316099/Worldloom/blob/main/go/internal/wikisyntax/links.go#L248-L254).
+4. It returns the markdown text falling between the start and end boundaries [go/internal/wikisyntax/links.go:237-255](https://github.com/reeper316099/Worldloom/blob/main/go/internal/wikisyntax/links.go#L237-L255).
 
-### Claim Extraction
-`extractClaims` scans narrative text for structured claim directives (`{{claim: kind}}...{{/claim}}`) [packages/wikisyntax/src/links.ts:101-111]. It supports four primary claim kinds: `confirmed`, `inferred`, `theory`, and `retconned` [packages/wikisyntax/src/links.ts:101]. 
+### Claim and Citation Extraction
+Within the broader rendering pipeline ([go/internal/wikisyntax](https://github.com/reeper316099/Worldloom/blob/main/go/internal/wikisyntax)), structured claim directives (`{{claim: kind}}...{{/claim}}`) and citations (`{{src:...}}`) are parsed and extracted alongside links [go/internal/wikisyntax/wikisyntax_test.go:123-139](https://github.com/reeper316099/Worldloom/blob/main/go/internal/wikisyntax/wikisyntax_test.go#L123-L139). The engine extracts claim types (such as `theory`, `confirmed`, `inferred`, `retconned`), strips nested markup, and resolves embedded citations into structured `Claim` records used by health checking and verification systems.
 
 ```mermaid
 graph TD
-    docBody[""PageMarkdown""] --> scan[""packages/wikisyntax/src/links.ts:extractClaims()""]
-    scan --> reg[""packages/wikisyntax/src/links.ts:CLAIM_RE""]
-    reg --> sanitize[""StripMarkupAndWikilinks""]
-    sanitize --> checkCite[""DetectCitation: {{src:...}}""]
-    checkCite --> output[""ClaimRecordArray""]
+    PageMarkdown["PageMarkdown"] --> RenderPipeline["go/internal/wikisyntax:Render()"]
+    RenderPipeline --> ExtractClaims["Claim Directives & Citations"]
+    ExtractClaims --> StripMarkup["Strip Markup & Wikilinks"]
+    StripMarkup --> ClaimRecordArray["ClaimRecordArray"]
 ```
-*Sources: `packages/wikisyntax/src/links.ts:101-111`*
-
-For each extracted claim, the utility:
-* Strips nested markup and converts wikilinks to their display text or raw name [packages/wikisyntax/src/links.ts:106-107].
-* Inspects whether the claim block carries an embedded citation using `{{src:...}}` [packages/wikisyntax/src/links.ts:108].
-* Returns a lightweight array containing the claim kind, plain text representation, and citation status, which is heavily relied upon by health reporting engines [packages/wikisyntax/src/links.ts:103-109].
+*Sources: [go/internal/wikisyntax/wikisyntax_test.go:123-139](https://github.com/reeper316099/Worldloom/blob/main/go/internal/wikisyntax/wikisyntax_test.go#L123-L139)*
 
 ---
 
-## 4. Downstream Consumers
+## 4. Parity Testing and Downstream Consumers
 
-These utility functions serve as foundational building blocks for higher-level features across the server and frontend packages:
+To ensure behavioral parity with the original TypeScript implementation, the Go package maintains comprehensive test suites, including `TestParityWithTypeScript` which loads fixtures from [go/internal/wikisyntax/testdata/ts-render.json](https://github.com/reeper316099/Worldloom/blob/main/go/internal/wikisyntax/testdata/ts-render.json) [go/internal/wikisyntax/parity_test.go:35-85](https://github.com/reeper316099/Worldloom/blob/main/go/internal/wikisyntax/parity_test.go#L35-L85).
 
-| Consumer Module | Function Used | Purpose |
+| Consumer / Test Module | Function Used | Purpose |
 | :--- | :--- | :--- |
-| `packages/server/src/transfer.ts` | `extractLinks`, `parseLinkInner` | Flattens hidden or gated links during export so that unrevealed page titles do not leak to unauthorized viewers [packages/server/src/transfer.ts:15-30]. |
-| `packages/server/src/repo.ts` | `rewriteLinks` | Automatically updates inbound and outbound page references when a page is renamed or its slug changes. |
-| Health Reporting / Linters | `extractClaims`, `extractSection` | Audits narrative pages for unconfirmed theories lacking citations or scans specific lore sections for consistency checks. |
+| [go/internal/wikisyntax/parity_test.go](https://github.com/reeper316099/Worldloom/blob/main/go/internal/wikisyntax/parity_test.go) | `Render`, `Redact`, `ExtractLinks` | Validates full AST rendering, heading extraction, link lists, claims, and redaction against TypeScript reference output. |
+| Server Page Rename / Refactoring | `RewriteLinks`, `ExtractLinks` | Automatically updates inbound and outbound page references when a page is renamed or its slug changes. |
+| Health Reporting / Linters | `ExtractSection`, `ExtractLinks` | Audits narrative pages for unconfirmed theories lacking citations or scans specific lore sections for consistency checks. |
 
-*Sources: `packages/wikisyntax/src/links.ts:1-112`, `packages/server/src/transfer.ts:15-30`*
+*Sources: [go/internal/wikisyntax/links.go:1-255](https://github.com/reeper316099/Worldloom/blob/main/go/internal/wikisyntax/links.go#L1-L255), [go/internal/wikisyntax/parity_test.go:35-85](https://github.com/reeper316099/Worldloom/blob/main/go/internal/wikisyntax/parity_test.go#L35-L85), [go/internal/wikisyntax/wikisyntax_test.go:34-151](https://github.com/reeper316099/Worldloom/blob/main/go/internal/wikisyntax/wikisyntax_test.go#L34-L151)*
+
+---

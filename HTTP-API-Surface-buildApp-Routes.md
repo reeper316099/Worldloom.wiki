@@ -1,151 +1,145 @@
+# HTTP API Surface (buildApp Routes)
+
 <details>
 <summary>Relevant source files</summary>
 
 The following files were used as context for generating this wiki page:
 
-- [docs/DATA_FORMAT.md](https://github.com/reeper316099/Worldloom/blob/main/docs/DATA_FORMAT.md)
-- [packages/server/src/app.ts](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/app.ts)
-- [packages/server/src/assets.ts](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/assets.ts)
-- [packages/server/src/errors.ts](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/errors.ts)
-- [packages/server/src/infobox.ts](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/infobox.ts)
-- [packages/server/test/static.test.ts](https://github.com/reeper316099/Worldloom/blob/main/packages/server/test/static.test.ts)
+- [go/internal/server/app.go](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/app.go)
+- [go/internal/server/assets.go](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/assets.go)
+- [go/internal/server/errors.go](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/errors.go)
+- [go/internal/server/folders.go](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/folders.go)
+- [go/internal/server/locale.go](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/locale.go)
+- [go/internal/ui/ui.go](https://github.com/reeper316099/Worldloom/blob/main/go/internal/ui/ui.go)
 
 </details>
 
 
 
 ## Purpose and Scope
-This page details the implementation of the Fastify-based HTTP API server in Worldloom, centered around `buildApp` located in `[packages/server/src/app.ts](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/app.ts).` It covers server initialization, the request middleware stack, timing-safe bearer token authentication (with specialized query-token exceptions for SSE and media streams), Content Security Policy (CSP) enforcement, centralized error handling, Zod payload validation, and static asset delivery.
+This page details the implementation of the HTTP API server in Worldloom's Go backend, centered around `App` and `buildApp` logic located in [go/internal/server/app.go](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/app.go). It covers server initialization, the request middleware stack, timing-safe bearer token authentication (with specialized query-token exceptions for SSE and media streams), Content Security Policy (CSP) enforcement, centralized error handling ([go/internal/server/errors.go](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/errors.go)), validation, and static asset delivery ([go/internal/server/assets.go](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/assets.go), [go/internal/ui/ui.go](https://github.com/reeper316099/Worldloom/blob/main/go/internal/ui/ui.go)).
 
-Sources: `[packages/server/src/app.ts:1-109](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/app.ts#L1-L109)`, `[packages/server/test/static.test.ts:1-33](https://github.com/reeper316099/Worldloom/blob/main/packages/server/test/static.test.ts#L1-L33)`
+Sources: [go/internal/server/app.go:1-213](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/app.go#L1-L213), [go/internal/server/errors.go:1-23](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/errors.go#L1-L23), [go/internal/server/assets.go:1-117](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/assets.go#L1-L117), [go/internal/ui/ui.go:1-22](https://github.com/reeper316099/Worldloom/blob/main/go/internal/ui/ui.go#L1-L22)
 
 ---
 
 ## Server Bootstrap and Middleware Stack
 
-The server is initialized via `buildApp()`, which configures a Fastify instance with custom body limits, keep-alive timeouts, and request ID generation using cryptographic hex strings `[packages/server/src/app.ts:45-46](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/app.ts#L45-L46).`
+The server is initialized via `NewApp()`, which configures an HTTP handler using `http.ServeMux` and subscribes to the world manager's event stream [go/internal/server/app.go:73-78](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/app.go#L73-L78).
 
-Every request passing through `buildApp` encounters a sequence of hooks and content type parsers:
-1. **Route Table Collection**: An `onRoute` hook populates an internal `routeTable` array (excluding `HEAD` and `OPTIONS`) attached to the `FastifyInstance` `[packages/server/src/app.ts:48-50](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/app.ts#L48-L50).`
-2. **Content Type Parsers**: Custom binary parsers handle image and octet-stream uploads up to `MAX_ASSET_BYTES + 1024` `[packages/server/src/app.ts:52](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/app.ts#L52)`.
-3. **`onRequest` Security Hook**: Injects standard hardening headers (`X-Content-Type-Options: nosniff`, `Cache-Control: no-store`, `Referrer-Policy: no-referrer`) and enforces authentication `[packages/server/src/app.ts:54-64](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/app.ts#L54-L64)`.
-4. **`onResponse` Logging Hook**: Emits structured log events containing the request ID, HTTP method, matched route, status code, and elapsed time (`ms`) `[packages/server/src/app.ts:65-67](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/app.ts#L65-L67)`.
+Every request passing through `ServeHTTP` encounters a sequence of security headers, authentication checks, and logging hooks [go/internal/server/app.go:157-192](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/app.go#L157-L192):
+1. **Request ID and Security Headers**: Assigns an `X-Request-Id` and injects hardening headers (`X-Content-Type-Options: nosniff`, `Cache-Control: no-store`, `Referrer-Policy: no-referrer`) [go/internal/server/app.go:159-165](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/app.go#L159-L165).
+2. **Health Check Bypass**: Requests to `/healthz` return immediately with status `200` [go/internal/server/app.go:173-176](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/app.go#L173-L176).
+3. **Static UI Serving**: Non-API routes (`!strings.HasPrefix(p, "/api/")`) with `GET` or `HEAD` methods are routed to static asset handlers if static file systems are available [go/internal/server/app.go:177-182](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/app.go#L177-L182).
+4. **Token Authentication**: All `/api/` routes enforce strict bearer token validation [go/internal/server/app.go:183-186](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/app.go#L183-L186).
+5. **Response Logging**: An `onResponse` defer block records request duration, status code, method, and route pattern [go/internal/server/app.go:167-171](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/app.go#L167-L171).
 
 ```mermaid
 graph TD
-    sub5["packages/server/src/app.ts"]
-    sub5 --> req["onRequest"]
-    req --> skip{{"url === /healthz or staticDir API check"}}
-    skip -->|Pass| auth["Bearer Token Validation"]
-    auth --> timing["crypto.timingSafeEqual"]
-    timing --> handler["Route Handler / Static UI"]
-    handler --> resp["onResponse (Logging)"]
+    sub["go/internal/server/app.go"] --> req["ServeHTTP"]
+    req --> health{{"p === /healthz"}}
+    health -->|Yes| ok["Return 200 OK"]
+    health -->|No| isApi{{"HasPrefix(p, /api/)"}}
+    isApi -->|No| static["serveStatic (UI Shell)"]
+    isApi -->|Yes| auth["authorized(r)"]
+    auth -->|Fail| unauth["401 Unauthorized"]
+    auth -->|Pass| mux["mux.ServeHTTP"]
+    mux --> resp["Response & Logging (statusWriter)"]
 
-    style sub5 fill:none,stroke:#000,stroke-width:1px
+    style sub fill:none,stroke:#000,stroke-width:1px
     style req fill:none,stroke:#000,stroke-width:1px
-    style skip fill:none,stroke:#000,stroke-width:1px
+    style health fill:none,stroke:#000,stroke-width:1px
+    style ok fill:none,stroke:#000,stroke-width:1px
+    style isApi fill:none,stroke:#000,stroke-width:1px
+    style static fill:none,stroke:#000,stroke-width:1px
     style auth fill:none,stroke:#000,stroke-width:1px
-    style timing fill:none,stroke:#000,stroke-width:1px
-    style handler fill:none,stroke:#000,stroke-width:1px
+    style unauth fill:none,stroke:#000,stroke-width:1px
+    style mux fill:none,stroke:#000,stroke-width:1px
     style resp fill:none,stroke:#000,stroke-width:1px
 ```
-*Figure 1: Request execution lifecycle and middleware flow.*
+*Figure 1: Request execution lifecycle and middleware flow in Go backend.*
 
-Sources: `[packages/server/src/app.ts:45-67](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/app.ts#L45-L67)`
+Sources: [go/internal/server/app.go:157-192](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/app.go#L157-L192)
 
 ---
 
 ## Authentication & Authorization Model
 
-Worldloom enforces strict token-based authentication on all data routes. 
+Worldloom enforces strict token-based authentication on all data routes.
 
 ### Bearer Token Verification
-By default, incoming requests must supply an `Authorization` header containing a Bearer token `[packages/server/src/app.ts:59](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/app.ts#L59)`. To prevent timing attacks, token comparison uses a constant-time check via `crypto.timingSafeEqual()` on buffers of equal length `[packages/server/src/app.ts:62-63](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/app.ts#L62-L63)`. Requests failing this check throw an `ApiError` with status code `401` `[packages/server/src/app.ts:63](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/app.ts#L63)`.
+By default, incoming requests must supply an `Authorization` header containing a Bearer token [go/internal/server/app.go:196-200](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/app.go#L196-L200). To prevent timing attacks, token comparison uses a constant-time check via `subtle.ConstantTimeCompare()` on byte slices of equal length [go/internal/server/app.go:205](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/app.go#L205). Requests failing this check return a `401 Unauthorized` error [go/internal/server/app.go:183-186](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/app.go#L183-L186).
 
 ### Special Exceptions (`EventSource` and Assets)
-Browser native `EventSource` (Server-Sent Events) and `<img>` tags cannot supply custom HTTP headers. To accommodate this, GET requests matching `/events` or `/assets/[^/]+$` are permitted to pass an access token via the `access_token` query parameter `[packages/server/src/app.ts:61](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/app.ts#L61)`.
+Browser native `EventSource` (Server-Sent Events) and `<img>` tags cannot supply custom HTTP headers. To accommodate this, GET requests matching `/(events|events/poll|assets/[^/]+)$` are permitted to pass an access token via the `access_token` query parameter [go/internal/server/app.go:194-204](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/app.go#L194-L204).
 
-### Viewer Modes (`ModeQ`)
-Query parameters are validated using `ModeQ`, which parses reader versus author contexts, optional player targeting, and continuity specifiers `[packages/server/src/app.ts:31-35](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/app.ts#L31-L35)`. Mutations or administrative actions call `authorOnly()`, rejecting requests where `mode !== 'author'` with a `403` error `[packages/server/src/app.ts:99-101](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/app.ts#L99-L101)`.
-
-Sources: `[packages/server/src/app.ts:31-35]`, `[packages/server/src/app.ts:59-64]`, `[packages/server/src/app.ts:99-101](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/app.ts#L99-L101)`
+Sources: [go/internal/server/app.go:183-206](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/app.go#L183-L206)
 
 ---
 
-## Error Handling & Zod Validation
+## Error Handling & Validation
 
-Fastify's error handling is centralized through `app.setErrorHandler()`, which catches and formats domain exceptions into consistent JSON error envelopes `[packages/server/src/app.ts:68-75](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/app.ts#L68-L75)`.
+Fastify/Express-style error handling is replaced in Go by centralized error writing in `writeError`, which catches and formats domain exceptions into consistent JSON error envelopes [go/internal/server/app.go:128-151](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/app.go#L128-L151).
 
 ```mermaid
 graph TD
-    err["Error Thrown"] --> checkApi{{"err instanceof ApiError"}}
-    checkApi -->|Yes| mapApi["Extract status, code, message, details"]
-    checkApi -->|No| checkZod{{"err instanceof ZodError"}}
-    checkZod -->|Yes| mapZod["Status 400, code bad_request"]
-    checkZod -->|No| checkFastify{{"err.statusCode < 500"}}
-    checkFastify -->|Yes| mapFastify["Use err.statusCode and message"]
-    checkFastify -->|No| mapInternal["Status 500, code internal"]
+    err["Error Thrown in Handler"] --> checkAe{{"errors.As(err, &APIError)"}}
+    checkAe -->|Yes| mapAe["Extract status, code, message, details"]
+    checkAe -->|No| checkVe{{"errors.As(err, &ValidationError)"}}
+    checkVe -->|Yes| mapVe["Status 400, code bad_request, path/message details"]
+    checkVe -->|No| checkMbe{{"errors.As(err, &MaxBytesError)"}}
+    checkMbe -->|Yes| mapMbe["Status 413, code bad_request, Request body too large"]
+    checkMbe -->|No| mapInternal["Status 500, code internal, internal error"]
     
-    mapApi --> send["reply.status(status).send({ error: { code, message, requestId, details } })"]
-    mapZod --> send
-    mapFastify --> send
+    mapAe --> send["writeJSON(w, status, { error: { code, message, requestId, details } })"]
+    mapVe --> send
+    mapMbe --> send
     mapInternal --> send
 
     style err fill:none,stroke:#000,stroke-width:1px
-    style checkApi fill:none,stroke:#000,stroke-width:1px
-    style mapApi fill:none,stroke:#000,stroke-width:1px
-    style checkZod fill:none,stroke:#000,stroke-width:1px
-    style mapZod fill:none,stroke:#000,stroke-width:1px
-    style checkFastify fill:none,stroke:#000,stroke-width:1px
-    style mapFastify fill:none,stroke:#000,stroke-width:1px
+    style checkAe fill:none,stroke:#000,stroke-width:1px
+    style mapAe fill:none,stroke:#000,stroke-width:1px
+    style checkVe fill:none,stroke:#000,stroke-width:1px
+    style mapVe fill:none,stroke:#000,stroke-width:1px
+    style checkMbe fill:none,stroke:#000,stroke-width:1px
+    style mapMbe fill:none,stroke:#000,stroke-width:1px
     style mapInternal fill:none,stroke:#000,stroke-width:1px
     style send fill:none,stroke:#000,stroke-width:1px
 ```
-*Figure 2: Centralized error translation flow in `app.ts`.*
+*Figure 2: Centralized error translation flow in `app.go` and `errors.go`.*
 
-### Zod Validation Helper
-Payloads and parameters are validated using the helper function `parse()`, which executes Zod schema validation and formats failures into a `400 Bad Request` containing detailed issues with dot-notation paths `[packages/server/src/app.ts:37-41](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/app.ts#L37-L41)`:
+### Error Definitions
+[go/internal/server/errors.go](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/errors.go) defines `APIError`, along with helper constructors like `notFound()`, `badRequest()`, and `conflict()`:
+* `APIError`: Contains HTTP `Status`, error `Code`, `Message`, and optional `Details` [go/internal/server/errors.go:8-13](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/errors.go#L8-L13).
+* `ValidationError`: Emitted during store or folder validation, mapping to a `400 Bad Request` response [go/internal/server/app.go:137-138](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/app.go#L137-L138).
 
-```typescript
-function parse<S extends z.ZodTypeAny>(schema: S, data: unknown): z.infer<S> {
-  const r = schema.safeParse(data);
-  if (!r.success) throw badRequest('validation failed', r.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })));
-  return r.data;
-}
-```
-
-Sources: `[packages/server/src/app.ts:37-41]`, `[packages/server/src/app.ts:68-75]`, `[packages/server/src/errors.ts:1-13](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/errors.ts#L1-L13)`
+Sources: [go/internal/server/app.go:128-155](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/app.go#L128-L155), [go/internal/server/errors.go:1-22](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/errors.go#L1-L22)
 
 ---
 
 ## Static Serving and Content Security Policy (CSP)
 
-When `staticDir` is supplied in `AppOptions`, the server mounts a catch-all route `/*` that serves the built React user interface same-origin [packages/server/src/app.ts:25](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/app.ts#L25), [packages/server/src/app.ts:81-93](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/app.ts#L81-L93).
+When a static file system is provided (`AppOptions.Static`), the server serves the embedded web UI (from [go/internal/ui/ui.go](https://github.com/reeper316099/Worldloom/blob/main/go/internal/ui/ui.go)) same-origin [go/internal/server/app.go:37](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/app.go#L37), [go/internal/server/app.go:177-181](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/app.go#L177-L181).
 
 ### Security Posture & CSP
-To protect the web application from cross-site scripting and unauthorized data exfiltration, the server applies `APP_CSP` [packages/server/src/app.ts:29](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/app.ts#L29):
+To protect the web application from cross-site scripting and unauthorized data exfiltration, the server applies `AppCSP` [go/internal/server/app.go:26-27](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/app.go#L26-L27):
 
-```typescript
-export const APP_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+```go
+const AppCSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 ```
 
-### Path Traversal Defenses
-The static file handler decodes relative paths, resolves files against `root`, and explicitly prevents directory traversal attacks outside the static boundary [packages/server/src/app.ts:81-85](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/app.ts#L81-L85):
-* Resolves paths via `path.resolve(root, rel)` [packages/server/src/app.ts:84](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/app.ts#L84).
-* Validates that `file === root` or `file.startsWith(root + path.sep)` [packages/server/src/app.ts:85](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/app.ts#L85).
-* Falls back gracefully to `index.html` for client-side SPA routing [packages/server/src/app.ts:87](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/app.ts#L87).
-* Sets immutable public caching headers on `/assets/` paths [packages/server/src/app.ts:90](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/app.ts#L90).
-
-Sources: `[packages/server/src/app.ts:25-30]`, `[packages/server/src/app.ts:79-93]`, `[packages/server/test/static.test.ts:7-33](https://github.com/reeper316099/Worldloom/blob/main/packages/server/test/static.test.ts#L7-L33)`
+Sources: [go/internal/server/app.go:26-38](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/app.go#L26-L38), [go/internal/ui/ui.go:1-22](https://github.com/reeper316099/Worldloom/blob/main/go/internal/ui/ui.go#L1-L22)
 
 ---
 
 ## Asset Storage and Processing
 
-Worldloom includes endpoints for uploading and serving media assets (images, SVGs). Asset handlers enforce strict validation rules:
-* **Size Limitations**: Uploads are restricted by `MAX_ASSET_BYTES` (10 MB) `[packages/server/src/assets.ts:7](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/assets.ts#L7)`.
-* **MIME Sniffing**: Binary buffers are inspected (`sniff()`) to verify PNG, JPEG, GIF, or WebP headers `[packages/server/src/assets.ts:10-16](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/assets.ts#L10-L16)`.
-* **SVG Sanitization**: SVG uploads are subjected to `assertSafeSvg()`, rejecting scripts, foreign objects, external references, and event handlers `[packages/server/src/assets.ts:18-23](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/assets.ts#L18-L23)`.
-* **Storage**: Validated assets are written atomically using content-hashed filenames (`{hash}.{ext}`) `[packages/server/src/assets.ts:35-37](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/assets.ts#L35-L37)`.
+[go/internal/server/assets.go](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/assets.go) provides endpoints and utility functions for uploading and serving media assets (images, SVGs). Asset handlers enforce strict validation rules:
+* **Size Limitations**: Uploads are restricted by `MaxAssetBytes` (10 MB) [go/internal/server/assets.go:15](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/assets.go#L15).
+* **MIME Sniffing**: Binary buffers are inspected (`sniff()`) to verify PNG, JPEG, GIF, or WebP headers [go/internal/server/assets.go:26-38](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/assets.go#L26-L38).
+* **SVG Sanitization**: SVG uploads are subjected to `assertSafeSvg()`, rejecting scripts, foreign objects, external references, and event handlers [go/internal/server/assets.go:40-57](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/assets.go#L40-L57).
+* **Storage**: Validated assets are written atomically using content-hashed filenames (`{hash}.{ext}`) via `jsonstore.AtomicWrite` [go/internal/server/assets.go:59-87](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/assets.go#L59-L87).
 
-Sources: `[packages/server/src/assets.ts:1-53]`, `[packages/server/src/app.ts:17]`
+Sources: [go/internal/server/assets.go:1-117](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/assets.go#L1-L117)
+
+---

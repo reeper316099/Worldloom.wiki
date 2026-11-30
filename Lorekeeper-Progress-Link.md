@@ -1,10 +1,12 @@
+# Lorekeeper Progress Link
+
 <details>
 <summary>Relevant source files</summary>
 
 The following files were used as context for generating this wiki page:
 
-- [packages/server/src/lorekeeper.ts](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/lorekeeper.ts)
-- [packages/server/test/lorekeeper.test.ts](https://github.com/reeper316099/Worldloom/blob/main/packages/server/test/lorekeeper.test.ts)
+- [go/internal/server/lorekeeper.go](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/lorekeeper.go)
+- [go/internal/server/lorekeeper_test.go](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/lorekeeper_test.go)
 
 </details>
 
@@ -12,9 +14,9 @@ The following files were used as context for generating this wiki page:
 
 ## Purpose and Scope
 
-This page documents the Lorekeeper progress integration implemented in `packages/server/src/lorekeeper.ts`. The Lorekeeper Progress Link provides an optional, read-only bridge to a sibling "Lorekeeper" local tracker application. Designed with a strict security posture, it is disabled by default, strictly loopback-constrained, and handles per-source progress synchronization for world tracking and spoiler management.
+This page documents the Lorekeeper progress integration implemented in [go/internal/server/lorekeeper.go](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/lorekeeper.go). The Lorekeeper Progress Link provides an optional, read-only bridge to a sibling "Lorekeeper" local tracker application. Designed with a strict security posture, it is disabled by default, strictly loopback-constrained, and handles per-source progress synchronization for world tracking and spoiler management.
 
-Sources: [packages/server/src/lorekeeper.ts:4-9](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/lorekeeper.ts#L4-L9)
+Sources: [go/internal/server/lorekeeper.go:14-20](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/lorekeeper.go#L14-L20)
 
 ---
 
@@ -22,12 +24,13 @@ Sources: [packages/server/src/lorekeeper.ts:4-9](https://github.com/reeper316099
 
 The core security guarantee of the integration is that Worldloom initiates outbound HTTP requests *exclusively* to local loopback endpoints. This prevents data exfiltration or unauthorized remote connections.
 
-The function `assertLoopback(raw: string)` validates the configured base URL before any network interaction occurs [packages/server/src/lorekeeper.ts:12-27](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/lorekeeper.ts#L12-L27):
-* **Protocol Check**: Must be strictly `http:` (no `https:` or other protocols) [packages/server/src/lorekeeper.ts:20](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/lorekeeper.ts#L20).
-* **Credentials Prohibition**: Usernames and passwords are disallowed in the URL [packages/server/src/lorekeeper.ts:20](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/lorekeeper.ts#L20).
-* **Hostname Restrictions**: The hostname must resolve precisely to `127.0.0.1`, `localhost`, or `::1` (after stripping IPv6 brackets) [packages/server/src/lorekeeper.ts:19-20](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/lorekeeper.ts#L19-L20).
-* **Sanitization**: Pathnames, query parameters, and hashes are stripped, leaving only the origin [packages/server/src/lorekeeper.ts:23-25](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/lorekeeper.ts#L23-L25).
+The function `assertLoopback(raw string)` validates the configured base URL before any network interaction occurs [go/internal/server/lorekeeper.go:25-35](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/lorekeeper.go#L25-L35):
+* **Protocol Check**: Must be strictly `http:` (no `https:` or other protocols) [go/internal/server/lorekeeper.go:31](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/lorekeeper.go#L31).
+* **Credentials Prohibition**: Usernames and passwords are disallowed in the URL [go/internal/server/lorekeeper.go:31](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/lorekeeper.go#L31).
+* **Hostname Restrictions**: The hostname must resolve precisely to `127.0.0.1`, `localhost`, or `::1` (after stripping IPv6 brackets) [go/internal/server/lorekeeper.go:30-33](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/lorekeeper.go#L30-L33).
+* **Sanitization**: Pathnames, query parameters, and hashes are stripped, returning a sanitized `url.URL` [go/internal/server/lorekeeper.go:34](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/lorekeeper.go#L34).
 
+Title: Loopback Validation Flow
 ```mermaid
 graph TD
     A["User Configured URL"] --> B["assertLoopback(raw)"]
@@ -37,45 +40,47 @@ graph TD
     E -- No --> D
     E -- Yes --> F["Return Sanitized URL Origin"]
 ```
-*Sources: [packages/server/src/lorekeeper.ts:12-27](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/lorekeeper.ts#L12-L27), [packages/server/test/lorekeeper.test.ts:48-53](https://github.com/reeper316099/Worldloom/blob/main/packages/server/test/lorekeeper.test.ts#L48-L53)*
+Sources: [go/internal/server/lorekeeper.go:25-35](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/lorekeeper.go#L25-L35), [go/internal/server/lorekeeper_test.go:13-24](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/lorekeeper_test.go#L13-L24)
 
 ---
 
 ## Client Implementation and Data Models
 
-The `LorekeeperClient` class encapsulates communication with the local Lorekeeper API [packages/server/src/lorekeeper.ts:37-72](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/lorekeeper.ts#L37-L72). 
+The `LorekeeperClient` struct encapsulates communication with the local Lorekeeper API [go/internal/server/lorekeeper.go:37-47](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/lorekeeper.go#L37-L47). 
 
-### Key Classes and Functions
+### Key Symbols and Functions
 
 | Symbol | File Path | Role |
 | :--- | :--- | :--- |
-| `LorekeeperConfig` | `packages/server/src/lorekeeper.ts` | Interface holding `enabled`, `baseUrl`, and `token` [packages/server/src/lorekeeper.ts:8](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/lorekeeper.ts#L8) |
-| `DEFAULT_LOREKEEPER` | `packages/server/src/lorekeeper.ts` | Default configuration state (`enabled: false`) [packages/server/src/lorekeeper.ts:9](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/lorekeeper.ts#L9) |
-| `assertLoopback` | `packages/server/src/lorekeeper.ts` | Validates that a string URL points exclusively to local loopback [packages/server/src/lorekeeper.ts:12-27](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/lorekeeper.ts#L12-L27) |
-| `LorekeeperClient` | `packages/server/src/lorekeeper.ts` | Client handling API queries, Bearer tokens, and error mapping [packages/server/src/lorekeeper.ts:37-72](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/lorekeeper.ts#L37-L72) |
-| `progressOf` | `packages/server/src/lorekeeper.ts` | Calculates the current numeric unit position or completion state for spoilers [packages/server/src/lorekeeper.ts:80-84](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/lorekeeper.ts#L80-L84) |
+| `LorekeeperConfig` | [go/internal/server/lorekeeper.go](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/lorekeeper.go) | Struct holding `Enabled`, `BaseURL`, and `Token` [go/internal/server/lorekeeper.go:16-20](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/lorekeeper.go#L16-L20) |
+| `DefaultLorekeeper` | [go/internal/server/lorekeeper.go](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/lorekeeper.go) | Default configuration state (`BaseURL: "http://127.0.0.1:4317"`, `Enabled: false`) [go/internal/server/lorekeeper.go:22](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/lorekeeper.go#L22) |
+| `assertLoopback` | [go/internal/server/lorekeeper.go](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/lorekeeper.go) | Validates that a string URL points exclusively to local loopback [go/internal/server/lorekeeper.go:25-35](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/lorekeeper.go#L25-L35) |
+| `LorekeeperClient` | [go/internal/server/lorekeeper.go](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/lorekeeper.go) | Client handling API queries, Bearer tokens, and error mapping [go/internal/server/lorekeeper.go:37-47](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/lorekeeper.go#L37-L47) |
+| `progressOf` | [go/internal/server/lorekeeper.go](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/lorekeeper.go) | Calculates the current numeric unit position or completion state for spoilers [go/internal/server/lorekeeper.go:192-205](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/lorekeeper.go#L192-L205) |
 
-### Error Handling & Validation
-The client enforces strict safety guarantees during requests:
-* **Timeouts**: Requests timeout after 5 seconds via `AbortSignal.timeout(5000)` [packages/server/src/lorekeeper.ts:47](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/lorekeeper.ts#L47).
-* **Redirects**: Redirection attempts are rejected (`redirect: 'error'`) [packages/server/src/lorekeeper.ts:47](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/lorekeeper.ts#L47).
-* **Zod Parsing**: Responses are validated against `EntrySchema` and `ListSchema` using `safeParse` to prevent malformed payload exploitation [packages/server/src/lorekeeper.ts:29-34, 55-56](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/lorekeeper.ts#L29-L34).
-* **Mapped Error Codes**: Throws structured `ApiError` instances for `lorekeeper_unreachable`, `lorekeeper_unauthorized`, `lorekeeper_not_found`, and `lorekeeper_incompatible` [packages/server/src/lorekeeper.ts:50-56](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/lorekeeper.ts#L50-L56).
+### Error Handling and Request Validation
+The client enforces strict safety guarantees during HTTP requests:
+* **Timeouts**: Requests timeout after 5 seconds via `net.Dialer` and `http.Client` timeouts [go/internal/server/lorekeeper.go:43-45](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/lorekeeper.go#L43-L45).
+* **Redirects**: Redirection attempts are explicitly refused (`CheckRedirect` returns an error) [go/internal/server/lorekeeper.go:46](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/lorekeeper.go#L46).
+* **Mapped Error Codes**: Throws structured `APIError` instances for `lorekeeper_unreachable`, `lorekeeper_unauthorized`, `lorekeeper_not_found`, and `lorekeeper_incompatible` [go/internal/server/lorekeeper.go:68-87](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/lorekeeper.go#L68-L87).
 
+Title: Lorekeeper Client Request Pipeline
 ```mermaid
 graph TD
-    sub-graph-code["Code Entity Space"]
-    A["LorekeeperClient.get()"] --> B["assertLoopland()"]
-    B --> C["doFetch() with AbortSignal.timeout(5000)"]
+    subgraph code["Code Entity Space"]
+    A["LorekeeperClient.get()"] --> B["assertLoopback()"]
+    B --> C["http.Client.Do(req) with 5s Timeout"]
     C --> D{"Response Status OK?"}
     D -- 401 --> E["Throw lorekeeper_unauthorized"]
     D -- 404 --> F["Throw lorekeeper_not_found"]
     D -- Other Error --> G["Throw lorekeeper_unreachable / lorekeeper_error"]
-    D -- 200 OK --> H["schema.safeParse()"]
+    D -- 200 OK --> H["json.NewDecoder().Decode()"]
     H -- Invalid --> I["Throw lorekeeper_incompatible"]
     H -- Valid --> J["Return Parsed Data"]
+
+    end
 ```
-*Sources: [packages/server/src/lorekeeper.ts:37-58]*
+Sources: [go/internal/server/lorekeeper.go:37-87](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/lorekeeper.go#L37-L87)
 
 ---
 
@@ -83,8 +88,10 @@ graph TD
 
 The integration exposes settings endpoints allowing users to enable or disable the bridge, test the connection status, search entries, and synchronize progress across sources.
 
-* **Default State**: The feature is disabled out-of-the-box (`enabled: false`) [packages/server/src/lorekeeper.ts:9](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/lorekeeper.ts#L9).
-* **Token Redirection**: Tokens are stored securely and never echoed back in full to client settings requests (returned as `hasToken: true` boolean flags instead) [packages/server/test/lorekeeper.test.ts:70-73](https://github.com/reeper316099/Worldloom/blob/main/packages/server/test/lorekeeper.test.ts#L70-L73).
-* **Search & Summarization**: Entries retrieved from Lorekeeper are mapped using `summarize` to extract identifiers, titles, libraries, statuses, and consumption progress [packages/server/src/lorekeeper.ts:65-77](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/lorekeeper.ts#L65-L77).
+* **Default State**: The feature is disabled out-of-the-box (`Enabled: false`) [go/internal/server/lorekeeper.go:16-20](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/lorekeeper.go#L16-L20).
+* **Token Redirection**: Tokens are stored securely and never echoed back in full to client settings requests (returned as `hasToken: true` boolean flags instead) [go/internal/server/lorekeeper_test.go:87-94](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/lorekeeper_test.go#L87-L94).
+* **Search & Summarization**: Entries retrieved from Lorekeeper are mapped using `summarize` to extract identifiers, titles, libraries, statuses, and consumption progress [go/internal/server/lorekeeper.go:177-189](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/lorekeeper.go#L177-L189).
 
-Sources: [packages/server/src/lorekeeper.ts:60-84](https://github.com/reeper316099/Worldloom/blob/main/packages/server/src/lorekeeper.ts#L60-L84), [packages/server/test/lorekeeper.test.ts:55-105](https://github.com/reeper316099/Worldloom/blob/main/packages/server/test/lorekeeper.test.ts#L55-L105)
+Sources: [go/internal/server/lorekeeper.go:122-189](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/lorekeeper.go#L122-L189), [go/internal/server/lorekeeper_test.go:26-159](https://github.com/reeper316099/Worldloom/blob/main/go/internal/server/lorekeeper_test.go#L26-L159)
+
+---
